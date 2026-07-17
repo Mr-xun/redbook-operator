@@ -7,32 +7,93 @@ const openApps = [];
 function createFixture() {
   const repository = new Repository(":memory:");
   const aiService = {
-    settings: {
-      enabled: false,
+    apiKeys: new Map(),
+    providers: [{
+      id: "default-openai",
+      name: "OpenAI",
+      provider: "openai",
+      apiType: "chat_completions",
+      authMode: "bearer",
       baseUrl: "https://api.openai.com/v1",
       model: "",
+      enabled: false,
+      active: true,
       keyConfigured: false,
       apiKeyMasked: null,
-      status: "idle",
-      updatedAt: null
-    },
+      connectionStatus: "idle",
+      models: []
+    }],
     async getPublicSettings() {
-      return this.settings;
-    },
-    async saveSettings(input) {
-      this.settings = {
-        ...this.settings,
-        enabled: input.enabled,
-        baseUrl: input.baseUrl,
-        model: input.model,
-        keyConfigured: Boolean(input.apiKey) || this.settings.keyConfigured,
-        apiKeyMasked: input.apiKey ? "sk-****test" : this.settings.apiKeyMasked,
-        status: input.enabled ? "ready" : "idle"
+      const active = this.providers.find((item) => item.active) || this.providers[0];
+      return {
+        enabled: Boolean(active?.enabled),
+        providerId: active?.id || null,
+        providerName: active?.name || null,
+        provider: active?.provider || null,
+        apiType: active?.apiType || null,
+        authMode: active?.authMode || null,
+        baseUrl: active?.baseUrl || "",
+        model: active?.model || "",
+        keyConfigured: Boolean(active?.keyConfigured),
+        apiKeyMasked: active?.apiKeyMasked || null,
+        connectionStatus: active?.connectionStatus || "idle",
+        providers: this.providers,
+        status: active?.enabled && active?.connectionStatus === "ready" ? "ready" : "idle"
       };
-      return this.settings;
     },
-    async testConnection() {
-      return { ok: true, model: this.settings.model, message: "模型连接正常" };
+    async createProvider(input) {
+      const provider = {
+        ...input,
+        id: `provider-${this.providers.length}`,
+        active: Boolean(input.active),
+        keyConfigured: Boolean(input.apiKey),
+        apiKeyMasked: input.apiKey ? "sk-****test" : null,
+        connectionStatus: "idle",
+        models: []
+      };
+      if (provider.active) this.providers.forEach((item) => { item.active = false; });
+      if (input.apiKey) this.apiKeys.set(provider.id, input.apiKey);
+      delete provider.apiKey;
+      delete provider.clearApiKey;
+      this.providers.push(provider);
+      return provider;
+    },
+    async updateProvider(id, input) {
+      const provider = this.providers.find((item) => item.id === id);
+      if (!provider) return null;
+      Object.assign(provider, input, { connectionStatus: "idle" });
+      if (input.apiKey) Object.assign(provider, { keyConfigured: true, apiKeyMasked: "sk-****test" });
+      if (input.apiKey) this.apiKeys.set(id, input.apiKey);
+      if (input.clearApiKey) this.apiKeys.delete(id);
+      delete provider.apiKey;
+      delete provider.clearApiKey;
+      return provider;
+    },
+    async getProviderKey(id) {
+      if (!this.providers.some((item) => item.id === id)) return null;
+      return { apiKey: this.apiKeys.get(id) || "" };
+    },
+    async deleteProvider(id) {
+      const index = this.providers.findIndex((item) => item.id === id);
+      if (index < 0) return null;
+      this.apiKeys.delete(id);
+      return this.providers.splice(index, 1)[0];
+    },
+    async activateProvider(id) {
+      const provider = this.providers.find((item) => item.id === id);
+      if (!provider) return null;
+      this.providers.forEach((item) => { item.active = item.id === id; });
+      return provider;
+    },
+    async loadModels({ id }) {
+      const provider = this.providers.find((item) => item.id === id);
+      provider.models = ["example-model", "example-model-mini"];
+      return { models: provider.models, loadedAt: new Date().toISOString() };
+    },
+    async testConnection({ id }) {
+      const provider = this.providers.find((item) => item.id === id);
+      provider.connectionStatus = "ready";
+      return { ok: true, model: provider.model, message: "模型连接正常" };
     },
     async suggestKeywords(task) {
       return [{ keyword: `${task.query}相关问题`, reason: "与当前任务主题直接相关" }];
@@ -419,44 +480,113 @@ describe("帖子 API", () => {
     expect(commentsResponse.json()).toMatchObject({ requested: 1, created: 1, existing: 0 });
     expect(repository.listDrafts()).toHaveLength(3);
   });
+
+  it("手动生成读取当前默认文案并支持按新默认重新生成", async () => {
+    const { app, repository, automation, aiService } = await createAppFixture();
+    const firstTemplate = repository.createCopyTemplate({
+      name: "第一版",
+      targetType: "note",
+      category: "测试",
+      content: "第一版主体",
+      lockedSuffix: "固定后缀",
+      defaultNote: true,
+      defaultComment: false,
+      enabled: true
+    });
+    const task = repository.createTask({ source: "keyword", query: "测试", maxNotes: 10, aiMode: "inherit" });
+    const note = repository.upsertNote(task.id, {
+      noteId: "333333333333333333333333",
+      title: "需要服务",
+      authorName: "测试作者",
+      sourceUrl: "https://www.xiaohongshu.com/explore/333333333333333333333333",
+      canonicalUrl: "https://www.xiaohongshu.com/explore/333333333333333333333333"
+    });
+    const receivedTemplates = [];
+    automation.resolveDraftTemplate = (targetType) => {
+      const template = repository.getDefaultCopyTemplate(targetType);
+      return { content: template?.content || "", lockedSuffix: template?.lockedSuffix || "", templateId: template?.id || null };
+    };
+    automation.createDraftPackage = ({ targetType, task: draftTask, aiDraft }) => {
+      const template = automation.resolveDraftTemplate(targetType, draftTask);
+      const content = `${aiDraft || template.content}${template.lockedSuffix}`;
+      return { content, variants: [content], templateId: template.templateId, accountId: draftTask.accountId, riskLevel: "low", riskReasons: [], similarityScore: 0 };
+    };
+    aiService.analyzeNotes = async (notes, _task, template) => {
+      receivedTemplates.push(template.content);
+      return new Map(notes.map((item) => [item.noteId, { draft: `AI：${template.content}` }]));
+    };
+
+    const created = await app.inject({ method: "POST", url: `/api/notes/${note.id}/draft` });
+    expect(created.json()).toMatchObject({ templateId: firstTemplate.id, content: "AI：第一版主体固定后缀" });
+    expect(task).toMatchObject({ noteTemplateId: null, commentTemplate: null });
+
+    const secondTemplate = repository.createCopyTemplate({
+      name: "第二版",
+      targetType: "note",
+      category: "测试",
+      content: "第二版主体",
+      lockedSuffix: "新后缀",
+      defaultNote: true,
+      defaultComment: false,
+      enabled: true
+    });
+    const regenerated = await app.inject({ method: "POST", url: `/api/drafts/${created.json().id}/regenerate` });
+    expect(regenerated.json()).toMatchObject({ templateId: secondTemplate.id, content: "AI：第二版主体新后缀", status: "ready" });
+    expect(receivedTemplates).toEqual(["第一版主体", "第二版主体"]);
+  });
 });
 
 describe("AI 配置 API", () => {
-  it("保存模型配置时不返回完整密钥", async () => {
-    const { app } = await createAppFixture();
-    const response = await app.inject({
-      method: "PUT",
-      url: "/api/ai/settings",
-      payload: {
-        enabled: true,
-        baseUrl: "https://api.openai.com/v1",
-        model: "example-model",
-        apiKey: "sk-example-secret"
-      }
-    });
-
-    expect(response.statusCode).toBe(200);
-    expect(response.json()).toMatchObject({
-      enabled: true,
-      model: "example-model",
-      keyConfigured: true,
-      status: "ready"
-    });
-    expect(JSON.stringify(response.json())).not.toContain("sk-example-secret");
-  });
-
-  it("使用弹窗中的配置测试模型连接", async () => {
+  it("新增多服务商配置时不返回完整密钥", async () => {
     const { app } = await createAppFixture();
     const response = await app.inject({
       method: "POST",
-      url: "/api/ai/test",
+      url: "/api/ai/providers",
       payload: {
+        name: "OpenAI 主配置",
+        provider: "openai",
+        apiType: "chat_completions",
+        authMode: "bearer",
+        enabled: true,
+        active: true,
         baseUrl: "https://api.openai.com/v1",
         model: "example-model",
-        apiKey: "sk-example-secret"
+        apiKey: "sk-example-secret",
+        clearApiKey: false
       }
     });
 
+    expect(response.statusCode).toBe(201);
+    expect(response.json()).toMatchObject({
+      name: "OpenAI 主配置",
+      enabled: true,
+      model: "example-model",
+      keyConfigured: true,
+      connectionStatus: "idle"
+    });
+    expect(JSON.stringify(response.json())).not.toContain("sk-example-secret");
+
+    const revealed = await app.inject({ method: "GET", url: `/api/ai/providers/${response.json().id}/key` });
+    expect(revealed.json()).toEqual({ apiKey: "sk-example-secret" });
+  });
+
+  it("加载模型列表并验证指定服务商", async () => {
+    const { app, aiService } = await createAppFixture();
+    const provider = await aiService.createProvider({
+      name: "DeepSeek",
+      provider: "deepseek",
+      apiType: "chat_completions",
+      authMode: "bearer",
+      enabled: true,
+      active: true,
+      baseUrl: "https://api.deepseek.com",
+      model: "example-model",
+      apiKey: "sk-example-secret"
+    });
+    const models = await app.inject({ method: "POST", url: `/api/ai/providers/${provider.id}/models` });
+    const response = await app.inject({ method: "POST", url: `/api/ai/providers/${provider.id}/test` });
+
+    expect(models.json().models).toEqual(["example-model", "example-model-mini"]);
     expect(response.statusCode).toBe(200);
     expect(response.json()).toMatchObject({ ok: true, message: "模型连接正常" });
   });
@@ -685,11 +815,13 @@ describe("运营配置 API", () => {
         category: "售后",
         content: "135元充到本人账号，有售后保障。",
         lockedSuffix: "固定口令",
-        default: false,
+        defaultNote: true,
+        defaultComment: true,
         enabled: true
       }
     });
     expect(templateResponse.statusCode).toBe(201);
+    expect(templateResponse.json()).toMatchObject({ defaultNote: true, defaultComment: true });
 
     const settingsResponse = await app.inject({
       method: "PUT",
@@ -726,11 +858,11 @@ describe("运营配置 API", () => {
     expect(unavailableResponse.statusCode).toBe(409);
     expect(unavailableResponse.json().message).toContain("配置并启用 AI");
 
-    Object.assign(aiService.settings, {
+    Object.assign(aiService.providers[0], {
       enabled: true,
       model: "example-model",
       keyConfigured: true,
-      status: "ready"
+      connectionStatus: "ready"
     });
     const suggestionResponse = await app.inject({ method: "GET", url: `/api/tasks/${task.id}/keyword-suggestions` });
     expect(suggestionResponse.json()).toMatchObject({

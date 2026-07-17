@@ -34,6 +34,7 @@ import {
 import { api } from "./api.js";
 import AccountDialog from "./components/AccountDialog.vue";
 import AiSettingsDialog from "./components/AiSettingsDialog.vue";
+import ConfirmDialog from "./components/ConfirmDialog.vue";
 import CopyTemplateDialog from "./components/CopyTemplateDialog.vue";
 import DraftDialog from "./components/DraftDialog.vue";
 import EmptyState from "./components/EmptyState.vue";
@@ -92,10 +93,18 @@ const dashboard = reactive({
   },
   ai: {
     enabled: false,
-    baseUrl: "https://api.openai.com/v1",
+    providerId: null,
+    providerName: null,
+    provider: null,
+    apiType: null,
+    authMode: null,
+    baseUrl: "",
     model: "",
     keyConfigured: false,
     apiKeyMasked: null,
+    connectionStatus: "idle",
+    connectionMessage: null,
+    providers: [],
     status: "idle",
     updatedAt: null
   },
@@ -132,6 +141,8 @@ const selectedTaskDetail = ref(null);
 const selectedDraft = ref(null);
 const loginDialogOpen = ref(false);
 const aiSettingsOpen = ref(false);
+const settingsTab = ref("account");
+const confirmation = reactive({ open: false, title: "", description: "", confirmLabel: "确认", tone: "primary" });
 const taskSearch = ref("");
 const taskStatus = ref("all");
 const runStatus = ref("all");
@@ -170,6 +181,7 @@ let toastTimer;
 let sessionTimer;
 let noteLoadTimer;
 let commentLoadTimer;
+let confirmationResolver;
 
 /**
  * 页面状态以 URL 为准，确保刷新、前进后退和复制链接都能回到同一业务页面。
@@ -223,8 +235,8 @@ const settingsHelpTopics = {
   ai: {
     title: "AI 分析模型",
     intro: "AI 用于分析回复价值、解释评分原因并生成更贴合上下文的草稿。",
-    steps: ["填写兼容接口地址、模型名称和 API Key。", "先测试连接，再启用 AI 分析。", "任务里可选择 AI 分析与规则回退；关键词建议则只使用 AI，不做规则拼接。"],
-    notes: ["关闭 AI 不影响采集和本地规则，但关键词建议会停用。", "API Key 只保存在本机数据目录，页面仅显示掩码。"]
+    steps: ["可以保存多家服务商配置，每家使用独立 API Key。", "加载模型列表或手动填写模型，再验证连接。", "将已验证配置设为当前并启用后，任务才能调用。"],
+    notes: ["支持 OpenAI Chat、Responses、Anthropic Messages 和常见兼容服务。", "API Key 只保存在本机数据目录，页面仅显示掩码。"]
   },
   execution: {
     title: "执行规则",
@@ -398,6 +410,19 @@ function showToast(message, type = "success") {
   toastTimer = window.setTimeout(() => { toast.message = ""; }, 3_000);
 }
 
+function requestConfirmation({ title, description, confirmLabel = "确认", tone = "primary" }) {
+  if (confirmationResolver) confirmationResolver(false);
+  Object.assign(confirmation, { open: true, title, description, confirmLabel, tone });
+  return new Promise((resolve) => { confirmationResolver = resolve; });
+}
+
+function resolveConfirmation(confirmed) {
+  confirmation.open = false;
+  const resolve = confirmationResolver;
+  confirmationResolver = null;
+  resolve?.(confirmed);
+}
+
 async function perform(key, action, successMessage) {
   if (isBusy(key)) return false;
   setBusy(key, true);
@@ -457,18 +482,6 @@ async function verifySmsCode(code) {
   }
 }
 
-async function saveAiSettings(payload) {
-  await perform("ai-save", async () => {
-    const settings = await api.saveAiSettings(payload);
-    Object.assign(dashboard.ai, settings);
-    aiSettingsOpen.value = false;
-  }, "AI 模型配置已保存");
-}
-
-async function testAiSettings(payload) {
-  await perform("ai-test", () => api.testAiSettings(payload), "模型连接正常");
-}
-
 async function saveCopyTemplate(payload) {
   const current = selectedCopyTemplate.value;
   const saved = await perform("template-save", async () => {
@@ -486,7 +499,12 @@ function editCopyTemplate(template) {
 }
 
 async function deleteCopyTemplate(template) {
-  if (!window.confirm(`删除文案「${template.name}」？`)) return;
+  if (!await requestConfirmation({
+    title: "删除文案",
+    description: `确认删除「${template.name}」？删除后无法恢复。`,
+    confirmLabel: "删除",
+    tone: "danger"
+  })) return;
   await perform(`template-delete-${template.id}`, () => api.deleteCopyTemplate(template.id), "文案已删除");
 }
 
@@ -503,7 +521,12 @@ async function activateAccount(account) {
 }
 
 async function deleteAccount(account) {
-  if (!window.confirm(`删除账号「${account.name}」的配置？浏览器资料不会自动删除。`)) return;
+  if (!await requestConfirmation({
+    title: "删除账号配置",
+    description: `确认删除「${account.name}」？浏览器登录资料不会自动删除。`,
+    confirmLabel: "删除配置",
+    tone: "danger"
+  })) return;
   await perform(`account-delete-${account.id}`, () => api.deleteAccount(account.id), "账号配置已删除");
 }
 
@@ -524,7 +547,12 @@ async function saveOperationSettings() {
 }
 
 async function cleanupData() {
-  if (!window.confirm("清理超过保留期限的运行记录和已跳过内容？登录资料不会受影响。")) return;
+  if (!await requestConfirmation({
+    title: "清理过期数据",
+    description: "将清理超过保留期限的运行记录和已跳过内容，登录资料不会受影响。",
+    confirmLabel: "开始清理",
+    tone: "danger"
+  })) return;
   let result = null;
   const cleaned = await perform("data-cleanup", async () => {
     await api.saveOperationSettings(operationPayload());
@@ -599,7 +627,10 @@ async function saveSelectedTask(changes) {
   const task = selectedTaskDetail.value;
   if (!task) return;
   const saved = await perform(`task-save-${task.id}`, () => api.updateTask(task.id, changes), "任务设置已保存");
-  if (saved) await refreshSelectedTask();
+  if (saved) {
+    taskDrawerOpen.value = false;
+    selectedTaskDetail.value = null;
+  }
 }
 
 async function runSelectedTask() {
@@ -638,7 +669,12 @@ async function toggleSelectedTaskArchive() {
     await setSelectedTaskLifecycle("active");
     return;
   }
-  if (!window.confirm(`归档任务「${task.name}」？历史数据会继续保留。`)) return;
+  if (!await requestConfirmation({
+    title: "归档采集任务",
+    description: `确认归档「${task.name}」？任务将停止执行，历史数据会继续保留。`,
+    confirmLabel: "归档任务",
+    tone: "danger"
+  })) return;
   await setSelectedTaskLifecycle("archived");
 }
 
@@ -678,10 +714,22 @@ async function saveDraft(content) {
   }, "待发布文案已保存");
 }
 
+async function regenerateDraft(draft) {
+  await perform(
+    `draft-regenerate-${draft.id}`,
+    () => api.regenerateDraft(draft.id),
+    "已按当前任务配置重新生成"
+  );
+}
+
 async function sendDraft(draft) {
   const destination = draft.targetType === "comment" ? `回复 ${draft.authorName}` : `发布到「${draft.noteTitle}」`;
   const riskText = draft.riskReasons?.length ? `\n\n风险提示：${draft.riskReasons.join("；")}` : "";
-  if (!window.confirm(`确认${destination}？${riskText}`)) return;
+  if (!await requestConfirmation({
+    title: draft.targetType === "comment" ? "发布用户回复" : "发布帖子评论",
+    description: `确认${destination}？${riskText}`,
+    confirmLabel: draft.targetType === "comment" ? "确认回复" : "确认发布"
+  })) return;
   const published = await perform(
     `draft-${draft.id}`,
     () => api.sendDraft(draft.id),
@@ -803,7 +851,12 @@ async function batchGenerateLeadDrafts() {
 
 async function deleteOpportunity(type, item) {
   const label = type === "note" ? `帖子「${item.title}」及其关联评论和未发布文案` : `评论「${item.content.slice(0, 28)}」及其未发布文案`;
-  if (!window.confirm(`永久删除${label}？删除后不会再次采集这条内容。`)) return;
+  if (!await requestConfirmation({
+    title: "永久删除线索",
+    description: `将永久删除${label}，并阻止它再次进入采集结果。`,
+    confirmLabel: "永久删除",
+    tone: "danger"
+  })) return;
   const deleted = await perform(`opportunity-delete-${item.id}`, () => (
     type === "note" ? api.deleteNote(item.id) : api.deleteComment(item.id)
   ), "线索已永久删除");
@@ -814,7 +867,12 @@ async function batchDeleteLeadItems() {
   const ids = currentLeadItems.value
     .filter((item) => selectedLeadIds.value.has(item.id))
     .map((item) => item.id);
-  if (!ids.length || !window.confirm(`永久删除选中的 ${ids.length} 条线索？关联的未发布文案也会删除。`)) return;
+  if (!ids.length || !await requestConfirmation({
+    title: "批量永久删除",
+    description: `将永久删除选中的 ${ids.length} 条线索及其关联的未发布文案，并阻止这些内容再次进入采集结果。`,
+    confirmLabel: `删除 ${ids.length} 条`,
+    tone: "danger"
+  })) return;
   setBusy("lead-delete-batch", true);
   try {
     const result = leadView.value === "notes"
@@ -849,7 +907,12 @@ async function batchDeleteDrafts() {
     .filter((draft) => selectedDraftIds.value.has(draft.id))
     .map((draft) => draft.id);
   if (!ids.length || isBusy("draft-batch")) return;
-  if (!window.confirm(`删除选中的 ${ids.length} 条待发布文案？`)) return;
+  if (!await requestConfirmation({
+    title: "批量删除待发布文案",
+    description: `确认删除选中的 ${ids.length} 条待发布文案？`,
+    confirmLabel: `删除 ${ids.length} 条`,
+    tone: "danger"
+  })) return;
   setBusy("draft-batch", true);
   try {
     const result = await api.deleteDraftsBatch(ids);
@@ -864,7 +927,12 @@ async function batchDeleteDrafts() {
 }
 
 async function deleteDraft(draft) {
-  if (!window.confirm("删除这条待发布文案？")) return;
+  if (!await requestConfirmation({
+    title: "删除待发布文案",
+    description: "确认删除这条待发布文案？删除后可返回线索中心重新生成。",
+    confirmLabel: "删除",
+    tone: "danger"
+  })) return;
   await perform(`draft-delete-${draft.id}`, () => api.deleteDraft(draft.id), "待发布文案已删除");
 }
 
@@ -895,7 +963,12 @@ async function startPublishBatch() {
 async function controlPublishBatch(action) {
   const batch = currentPublishBatch.value;
   if (!batch) return;
-  if (action === "cancel" && !window.confirm("停止自动发布？当前正在处理的内容完成后将停止。")) return;
+  if (action === "cancel" && !await requestConfirmation({
+    title: "停止自动发布",
+    description: "当前正在处理的内容完成后停止，队列中尚未处理的文案将标记为已跳过。",
+    confirmLabel: "停止发布",
+    tone: "danger"
+  })) return;
   const actions = {
     pause: api.pausePublishBatch,
     resume: api.resumePublishBatch,
@@ -1018,6 +1091,7 @@ onBeforeUnmount(() => {
   window.clearTimeout(toastTimer);
   window.clearTimeout(noteLoadTimer);
   window.clearTimeout(commentLoadTimer);
+  if (confirmationResolver) resolveConfirmation(false);
 });
 </script>
 
@@ -1620,6 +1694,7 @@ onBeforeUnmount(() => {
                     <button class="text-button text-button--muted" type="button" :title="draft.targetType === 'comment' ? '在运营浏览器定位原评论' : '在运营浏览器打开帖子'" :disabled="isBusy(`note-open-${draft.id}`)" @click="openNote(draft.noteUrl, draft.id, draft.targetType === 'comment' ? { targetCommentId: draft.targetCommentId, parentCommentId: draft.parentCommentId } : null)">{{ draft.targetType === "comment" ? "定位评论" : "查看帖子" }}</button>
                     <div class="row-actions">
                       <button v-if="!['publishing','published'].includes(draft.status)" class="button button--secondary button--small" type="button" @click="selectedDraft = draft"><Pencil :size="14" />编辑</button>
+                      <button v-if="['ready','failed','skipped'].includes(draft.status)" class="button button--secondary button--small" type="button" :disabled="isBusy(`draft-regenerate-${draft.id}`)" @click="regenerateDraft(draft)"><RefreshCw :size="14" />重新生成</button>
                       <button v-if="draft.status === 'failed'" class="button button--secondary button--small" type="button" :disabled="isBusy(`draft-${draft.id}`)" @click="retryDraft(draft)"><RefreshCw :size="14" />重试</button>
                       <button v-if="['ready','failed','skipped'].includes(draft.status)" class="icon-button icon-button--bordered icon-button--danger" type="button" title="删除待发布文案" aria-label="删除待发布文案" :disabled="isBusy(`draft-delete-${draft.id}`)" @click="deleteDraft(draft)"><Trash2 :size="15" /></button>
                       <button v-if="draft.status === 'ready'" class="button button--primary button--small" type="button" :disabled="dashboard.session.status !== 'ready' || isBusy(`draft-${draft.id}`) || Boolean(dashboard.activePublishBatch)" @click="sendDraft(draft)">{{ draft.targetType === "comment" ? "发布回复" : "发布评论" }}</button>
@@ -1639,16 +1714,20 @@ onBeforeUnmount(() => {
             <section v-if="activeView === 'library'" class="business-panel template-library">
               <div v-if="dashboard.copyTemplates.length" class="template-list">
                 <article v-for="template in dashboard.copyTemplates" :key="template.id" class="template-row">
-                  <div class="template-row__main"><header><strong>{{ template.name }}</strong><span>{{ template.category }}</span><span>{{ template.targetType === 'both' ? '帖子与回复' : template.targetType === 'note' ? '帖子评论' : '用户回复' }}</span><StatusBadge v-if="template.default" status="active" label="默认" /><StatusBadge v-else-if="!template.enabled" status="paused" label="停用" /></header><p>{{ template.content }}<b v-if="template.lockedSuffix">{{ template.lockedSuffix }}</b></p><small>已使用 {{ template.useCount }} 次 · {{ formatDate(template.updatedAt) }}</small></div>
-                  <div class="row-actions"><button class="button button--secondary button--small" type="button" @click="editCopyTemplate(template)"><Pencil :size="14" />编辑</button><button class="icon-button icon-button--bordered" type="button" title="删除文案" aria-label="删除文案" :disabled="template.default || isBusy(`template-delete-${template.id}`)" @click="deleteCopyTemplate(template)"><Trash2 :size="16" /></button></div>
+                  <div class="template-row__main"><header><strong>{{ template.name }}</strong><span>{{ template.category }}</span><span>{{ template.targetType === 'both' ? '帖子与回复' : template.targetType === 'note' ? '帖子评论' : '用户回复' }}</span><StatusBadge v-if="template.defaultNote" status="active" label="帖子默认" /><StatusBadge v-if="template.defaultComment" status="active" label="回复默认" /><StatusBadge v-if="!template.enabled" status="paused" label="停用" /></header><p>{{ template.content }}<b v-if="template.lockedSuffix">{{ template.lockedSuffix }}</b></p><small>已使用 {{ template.useCount }} 次 · {{ formatDate(template.updatedAt) }}</small></div>
+                  <div class="row-actions"><button class="button button--secondary button--small" type="button" @click="editCopyTemplate(template)"><Pencil :size="14" />编辑</button><button class="icon-button icon-button--bordered" type="button" title="删除文案" aria-label="删除文案" :disabled="template.defaultNote || template.defaultComment || isBusy(`template-delete-${template.id}`)" @click="deleteCopyTemplate(template)"><Trash2 :size="16" /></button></div>
                 </article>
               </div>
               <EmptyState v-else title="暂无文案" action-label="新建文案" @action="copyTemplateDialogOpen = true" />
             </section>
           </section>
 
-          <section v-else class="settings-grid">
-            <section class="business-panel settings-panel">
+          <section v-else class="page-stack">
+            <nav class="business-panel settings-tab-bar" role="tablist" aria-label="设置分类">
+              <button v-for="item in [['account','小红书账号'],['ai','AI 分析模型'],['execution','执行规则'],['data','数据管理']]" :key="item[0]" type="button" role="tab" :aria-selected="settingsTab === item[0]" :class="{ active: settingsTab === item[0] }" @click="settingsTab = item[0]">{{ item[1] }}</button>
+            </nav>
+            <section class="settings-workspace">
+            <section v-if="settingsTab === 'account'" class="business-panel settings-panel">
               <header class="settings-panel__header">
                 <span class="row-icon row-icon--large"><Globe2 :size="21" /></span>
                 <div>
@@ -1685,7 +1764,7 @@ onBeforeUnmount(() => {
               </div>
             </section>
 
-            <section class="business-panel settings-panel">
+            <section v-else-if="settingsTab === 'ai'" class="business-panel settings-panel settings-panel--ai">
               <header class="settings-panel__header">
                 <span class="row-icon row-icon--large"><Bot :size="21" /></span>
                 <div>
@@ -1693,20 +1772,22 @@ onBeforeUnmount(() => {
                     <h2>AI 分析模型</h2>
                     <button class="help-button" type="button" title="查看 AI 分析说明" aria-label="查看 AI 分析说明" @click="settingsHelp = settingsHelpTopics.ai"><CircleHelp :size="17" /></button>
                   </div>
-                  <StatusBadge :status="dashboard.ai.status" :label="dashboard.ai.status === 'ready' ? '已启用' : '未启用'" />
+                  <StatusBadge :status="dashboard.ai.status === 'ready' ? 'completed' : 'idle'" :label="dashboard.ai.status === 'ready' ? '当前可用' : '待配置'" />
                 </div>
               </header>
-              <dl class="detail-list">
-                <div><dt>模型</dt><dd>{{ dashboard.ai.model || "未配置" }}</dd></div>
-                <div><dt>接口地址</dt><dd>{{ dashboard.ai.baseUrl }}</dd></div>
-                <div><dt>API Key</dt><dd>{{ dashboard.ai.apiKeyMasked || "未配置" }}</dd></div>
+              <dl class="ai-provider-summary">
+                <div><dt>当前服务商</dt><dd>{{ dashboard.ai.providerName || "未配置" }}</dd></div>
+                <div><dt>模型</dt><dd>{{ dashboard.ai.model || "未选择" }}</dd></div>
+                <div><dt>接口类型</dt><dd>{{ dashboard.ai.apiType === 'responses' ? 'Responses' : dashboard.ai.apiType === 'anthropic_messages' ? 'Anthropic Messages' : dashboard.ai.apiType ? 'Chat Completions' : '未配置' }}</dd></div>
+                <div><dt>已保存配置</dt><dd>{{ dashboard.ai.providers?.length || 0 }} 个</dd></div>
               </dl>
               <div class="settings-panel__actions">
-                <button class="button button--primary" type="button" @click="aiSettingsOpen = true">配置模型</button>
+                <span class="settings-action-note">{{ dashboard.ai.connectionMessage || (dashboard.ai.keyConfigured ? '密钥已保存' : '尚未完成连接验证') }}</span>
+                <button class="button button--primary" type="button" @click="aiSettingsOpen = true">管理模型配置</button>
               </div>
             </section>
 
-            <section class="business-panel settings-panel">
+            <section v-else-if="settingsTab === 'execution'" class="business-panel settings-panel">
               <header class="settings-panel__header">
                 <span class="row-icon row-icon--large"><ShieldCheck :size="21" /></span>
                 <div class="panel-title-help">
@@ -1724,7 +1805,7 @@ onBeforeUnmount(() => {
               <div class="settings-panel__actions"><button class="button button--primary" type="button" :disabled="isBusy('operation-save')" @click="saveOperationSettings">{{ isBusy("operation-save") ? "保存中" : "保存规则" }}</button></div>
             </section>
 
-            <section class="business-panel settings-panel settings-panel--wide">
+            <section v-else class="business-panel settings-panel settings-panel--wide">
               <header class="settings-panel__header">
                 <span class="row-icon row-icon--large"><Database :size="21" /></span>
                 <div class="panel-title-help">
@@ -1738,6 +1819,7 @@ onBeforeUnmount(() => {
                 <label class="field"><span>已跳过内容保留天数</span><input v-model.number="operationForm.staleOpportunityDays" type="number" min="7" max="180" /></label>
               </div>
               <div class="settings-panel__actions"><button class="button button--secondary" type="button" :disabled="isBusy('data-cleanup')" @click="cleanupData">清理过期数据</button></div>
+            </section>
             </section>
           </section>
         </template>
@@ -1783,11 +1865,8 @@ onBeforeUnmount(() => {
     <AiSettingsDialog
       :open="aiSettingsOpen"
       :settings="dashboard.ai"
-      :saving="isBusy('ai-save')"
-      :testing="isBusy('ai-test')"
       @close="aiSettingsOpen = false"
-      @save="saveAiSettings"
-      @test="testAiSettings"
+      @changed="loadDashboard(true)"
     />
     <DraftDialog :draft="selectedDraft" :saving="selectedDraft ? isBusy(`draft-${selectedDraft.id}`) : false" @close="selectedDraft = null" @save="saveDraft" />
     <CopyTemplateDialog :open="copyTemplateDialogOpen" :template="selectedCopyTemplate" :saving="isBusy('template-save')" @close="copyTemplateDialogOpen = false; selectedCopyTemplate = null" @save="saveCopyTemplate" />
@@ -1803,6 +1882,15 @@ onBeforeUnmount(() => {
       @close="loginDialogOpen = false"
       @verify="verifySmsCode"
       @resend="sendSmsCode"
+    />
+    <ConfirmDialog
+      :open="confirmation.open"
+      :title="confirmation.title"
+      :description="confirmation.description"
+      :confirm-label="confirmation.confirmLabel"
+      :tone="confirmation.tone"
+      @close="resolveConfirmation(false)"
+      @confirm="resolveConfirmation(true)"
     />
   </div>
 </template>

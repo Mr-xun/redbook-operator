@@ -279,9 +279,12 @@ describe("任务运行记录", () => {
       category: "价格咨询",
       content: "135元充到本人账号，有售后保障。",
       lockedSuffix: "固定口令",
-      default: true,
+      defaultNote: true,
+      defaultComment: true,
       enabled: true
     });
+    expect(repository.getDefaultCopyTemplate("note")?.id).toBe(template.id);
+    expect(repository.getDefaultCopyTemplate("comment")?.id).toBe(template.id);
     const task = repository.createTask({ source: "keyword", query: "充值", maxNotes: 10 });
     const note = repository.upsertNote(task.id, {
       noteId: "9876543210abcdef98765432",
@@ -326,6 +329,36 @@ describe("任务运行记录", () => {
     expect(repository.listKeywordStats(task.id)).toEqual([
       expect.objectContaining({ keyword: "充值", foundCount: 4, newCount: 3, valuableCount: 2, valueRate: 50 })
     ]);
+    repository.close();
+  });
+
+  it("分别维护帖子评论默认文案和用户回复默认文案", () => {
+    const repository = new Repository(":memory:");
+    const noteTemplate = repository.createCopyTemplate({
+      name: "帖子默认",
+      targetType: "note",
+      category: "通用",
+      content: "帖子评论内容",
+      lockedSuffix: "",
+      defaultNote: true,
+      defaultComment: false,
+      enabled: true
+    });
+    const commentTemplate = repository.createCopyTemplate({
+      name: "回复默认",
+      targetType: "comment",
+      category: "通用",
+      content: "用户回复内容",
+      lockedSuffix: "",
+      defaultNote: false,
+      defaultComment: true,
+      enabled: true
+    });
+
+    expect(repository.getDefaultCopyTemplate("note")?.id).toBe(noteTemplate.id);
+    expect(repository.getDefaultCopyTemplate("comment")?.id).toBe(commentTemplate.id);
+    expect(repository.getCopyTemplate(noteTemplate.id)).toMatchObject({ defaultNote: true, defaultComment: false });
+    expect(repository.getCopyTemplate(commentTemplate.id)).toMatchObject({ defaultNote: false, defaultComment: true });
     repository.close();
   });
 

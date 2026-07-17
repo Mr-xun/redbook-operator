@@ -15,7 +15,8 @@ const form = reactive({
   category: "通用",
   content: "",
   lockedSuffix: "",
-  default: false,
+  defaultNote: false,
+  defaultComment: false,
   enabled: true
 });
 const error = reactive({ message: "" });
@@ -28,11 +29,18 @@ watch(() => [props.open, props.template], () => {
     category: props.template?.category || "通用",
     content: props.template?.content || "",
     lockedSuffix: props.template?.lockedSuffix || "",
-    default: Boolean(props.template?.default),
+    defaultNote: Boolean(props.template?.defaultNote),
+    defaultComment: Boolean(props.template?.defaultComment),
     enabled: props.template?.enabled !== false
   });
   error.message = "";
 }, { immediate: true, deep: true });
+
+watch(() => form.enabled, (enabled) => {
+  if (enabled) return;
+  form.defaultNote = false;
+  form.defaultComment = false;
+});
 
 function save() {
   if (!form.name.trim()) error.message = "请输入文案名称";
@@ -46,7 +54,8 @@ function save() {
       category: form.category.trim() || "通用",
       content: form.content.trim(),
       lockedSuffix: form.lockedSuffix.trim(),
-      default: form.default,
+      defaultNote: ["note", "both"].includes(form.targetType) && form.defaultNote,
+      defaultComment: ["comment", "both"].includes(form.targetType) && form.defaultComment,
       enabled: form.enabled
     });
   }
@@ -76,7 +85,8 @@ function save() {
         <label class="field"><span>主体文案</span><textarea v-model="form.content" maxlength="500" rows="5" placeholder="可使用 {title}、{author}、{comment}"></textarea></label>
         <label class="field"><span>固定后缀</span><textarea v-model="form.lockedSuffix" maxlength="500" rows="4" placeholder="口令等必须保持不变的内容"></textarea><small>{{ form.content.length + form.lockedSuffix.length }}/500</small></label>
         <div class="setting-list setting-list--compact">
-          <label><span>设为默认文案</span><input v-model="form.default" type="checkbox" /></label>
+          <label v-if="['note','both'].includes(form.targetType)"><span>设为帖子评论默认</span><input v-model="form.defaultNote" type="checkbox" /></label>
+          <label v-if="['comment','both'].includes(form.targetType)"><span>设为用户回复默认</span><input v-model="form.defaultComment" type="checkbox" /></label>
           <label><span>启用</span><input v-model="form.enabled" type="checkbox" /></label>
         </div>
         <p v-if="error.message" class="form-error">{{ error.message }}</p>

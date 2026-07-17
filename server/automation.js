@@ -594,7 +594,11 @@ export class BrowserAutomation {
       let aiAnalyses = new Map();
       if (this.aiService && !["off", "rules"].includes(task.aiMode)) {
         try {
-          aiAnalyses = await this.aiService.analyzeNotes(noteAnalysisTargets, task);
+          aiAnalyses = await this.aiService.analyzeNotes(
+            noteAnalysisTargets,
+            task,
+            this.resolveDraftTemplate("note", task)
+          );
           if (aiAnalyses.size) {
             this.repository.addAudit(
               "ai_analysis_completed",
@@ -747,7 +751,11 @@ export class BrowserAutomation {
           try {
             for (let index = 0; index < commentAnalysisTargets.length; index += 50) {
               const batch = commentAnalysisTargets.slice(index, index + 50);
-              const batchResult = await this.aiService.analyzeComments(batch, task);
+              const batchResult = await this.aiService.analyzeComments(
+                batch,
+                task,
+                this.resolveDraftTemplate("comment", task)
+              );
               for (const [commentId, analysis] of batchResult) commentAiAnalyses.set(commentId, analysis);
             }
           } catch (error) {
@@ -1507,15 +1515,28 @@ export class BrowserAutomation {
       : "这个分享很有共鸣，感谢记录这些细节。";
   }
 
-  createDraftPackage({ targetType, context, task = {}, aiDraft = "" }) {
+  resolveDraftTemplate(targetType, task = {}) {
     const configuredTemplateId = targetType === "comment" ? task.replyTemplateId : task.noteTemplateId;
-    const libraryTemplate = configuredTemplateId
-      ? this.repository.getCopyTemplate(configuredTemplateId)
-      : this.repository.getDefaultCopyTemplate(targetType);
     const taskTemplate = targetType === "comment" ? task.replyTemplate : task.commentTemplate;
-    const useLibraryTemplate = Boolean(libraryTemplate && (configuredTemplateId || !taskTemplate));
-    const template = useLibraryTemplate ? libraryTemplate.content : taskTemplate || "";
-    const lockedSuffix = useLibraryTemplate ? libraryTemplate.lockedSuffix : "";
+    const selectedTemplate = configuredTemplateId ? this.repository.getCopyTemplate(configuredTemplateId) : null;
+    const selectedTemplateReady = Boolean(
+      selectedTemplate?.enabled && [targetType, "both"].includes(selectedTemplate.targetType)
+    );
+    const libraryTemplate = selectedTemplateReady
+      ? selectedTemplate
+      : taskTemplate
+        ? null
+        : this.repository.getDefaultCopyTemplate(targetType);
+    return {
+      content: libraryTemplate?.content || taskTemplate || "",
+      lockedSuffix: libraryTemplate?.lockedSuffix || "",
+      templateId: libraryTemplate?.id || null,
+      source: selectedTemplateReady ? "selected" : libraryTemplate ? "default" : taskTemplate ? "custom" : "empty"
+    };
+  }
+
+  createDraftPackage({ targetType, context, task = {}, aiDraft = "" }) {
+    const resolvedTemplate = this.resolveDraftTemplate(targetType, task);
     const normalizedContext = targetType === "comment"
       ? {
           title: context.noteTitle,
@@ -1530,17 +1551,21 @@ export class BrowserAutomation {
     const variants = createDraftVariants({
       targetType,
       context: normalizedContext,
-      template,
-      lockedSuffix,
+      template: resolvedTemplate.content,
+      lockedSuffix: resolvedTemplate.lockedSuffix,
       aiDraft
     });
-    const content = variants[0] || renderTemplate(template, normalizedContext, lockedSuffix);
+    const content = variants[0] || renderTemplate(
+      resolvedTemplate.content,
+      normalizedContext,
+      resolvedTemplate.lockedSuffix
+    );
     const accountId = task.accountId || this.repository.getActiveAccount()?.id || "default";
     const risk = evaluateDraftRisk(content, this.repository.recentPublishedContents(accountId));
     return {
       content,
       variants,
-      templateId: useLibraryTemplate ? libraryTemplate.id : null,
+      templateId: resolvedTemplate.templateId,
       accountId,
       ...risk
     };

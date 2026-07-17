@@ -192,12 +192,13 @@ const helpTopics = {
       <template v-if="form.captureComments && form.generateReplyDrafts">
         <label class="field">
           <span>回复文案</span>
-          <select v-model="form.replyTemplateId">
-            <option value="">自定义文案</option>
-            <option v-for="template in copyTemplates.filter((item) => item.enabled && ['comment','both'].includes(item.targetType))" :key="template.id" :value="template.id">{{ template.name }}</option>
+          <select v-model="form.replyTemplateSelection">
+            <option value="default">跟随用户回复默认文案</option>
+            <option value="custom">自定义文案</option>
+            <option v-for="template in copyTemplates.filter((item) => item.enabled && ['comment','both'].includes(item.targetType))" :key="template.id" :value="`template:${template.id}`">指定：{{ template.name }}</option>
           </select>
         </label>
-        <label v-if="!form.replyTemplateId" class="field">
+        <label v-if="form.replyTemplateSelection === 'custom'" class="field">
           <span>自定义回复</span>
           <textarea v-model="form.replyTemplate" maxlength="500" rows="4" placeholder="可使用 {author} 和 {comment}"></textarea>
           <small>{{ form.replyTemplate.length }}/500</small>
@@ -223,12 +224,13 @@ const helpTopics = {
       <template v-if="form.generateDrafts">
         <label class="field">
           <span>帖子评论文案</span>
-          <select v-model="form.noteTemplateId">
-            <option value="">自定义文案</option>
-            <option v-for="template in copyTemplates.filter((item) => item.enabled && ['note','both'].includes(item.targetType))" :key="template.id" :value="template.id">{{ template.name }}</option>
+          <select v-model="form.noteTemplateSelection">
+            <option value="default">跟随帖子评论默认文案</option>
+            <option value="custom">自定义文案</option>
+            <option v-for="template in copyTemplates.filter((item) => item.enabled && ['note','both'].includes(item.targetType))" :key="template.id" :value="`template:${template.id}`">指定：{{ template.name }}</option>
           </select>
         </label>
-        <label v-if="!form.noteTemplateId" class="field">
+        <label v-if="form.noteTemplateSelection === 'custom'" class="field">
           <span>自定义评论</span>
           <textarea v-model="form.commentTemplate" maxlength="500" rows="4" placeholder="请输入评论内容，可使用 {title}"></textarea>
           <small>{{ form.commentTemplate.length }}/500</small>

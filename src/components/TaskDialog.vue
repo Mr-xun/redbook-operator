@@ -19,11 +19,8 @@ const error = reactive({ message: "" });
 watch(() => props.open, (open) => {
   if (!open) return;
   const activeAccount = props.accounts.find((account) => account.active);
-  const defaultTemplate = props.copyTemplates.find((template) => template.default && template.enabled);
   Object.assign(form, createTaskForm(null, {
-    accountId: activeAccount?.id,
-    noteTemplateId: defaultTemplate?.id,
-    replyTemplateId: defaultTemplate?.id
+    accountId: activeAccount?.id
   }));
   error.message = "";
 });

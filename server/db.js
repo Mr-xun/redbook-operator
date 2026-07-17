@@ -195,6 +195,11 @@ export class Repository {
         updated_at TEXT NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS copy_template_defaults (
+        target_type TEXT PRIMARY KEY CHECK (target_type IN ('note', 'comment')),
+        template_id TEXT NOT NULL REFERENCES copy_templates(id) ON DELETE CASCADE
+      );
+
       CREATE TABLE IF NOT EXISTS operation_settings (
         id INTEGER PRIMARY KEY CHECK (id = 1),
         daily_publish_limit INTEGER NOT NULL DEFAULT 20,
@@ -316,6 +321,17 @@ export class Repository {
 
     const timestamp = now();
 
+    // 将旧版单一默认文案一次性映射为两个独立默认位置，后续只读取映射表。
+    for (const targetType of ["note", "comment"]) {
+      this.db.prepare(`
+        INSERT OR IGNORE INTO copy_template_defaults (target_type, template_id)
+        SELECT ?, id FROM copy_templates
+        WHERE is_default = 1 AND enabled = 1 AND target_type IN (?, 'both')
+        ORDER BY updated_at DESC LIMIT 1
+      `).run(targetType, targetType);
+    }
+    this.db.prepare("UPDATE copy_templates SET is_default = 0 WHERE is_default <> 0").run();
+
     // 发布中断时无法确认平台是否已接收，保留为失败记录，避免服务重启后重复发送。
     this.db.prepare(`
       UPDATE drafts
@@ -356,16 +372,6 @@ export class Repository {
         'https://api.openai.com/v1', '', 0, 1, ?, ?)
     `).run(timestamp, timestamp);
 
-    this.db.prepare(`
-      INSERT OR IGNORE INTO copy_templates (
-        id, name, target_type, category, content, locked_suffix, is_default, enabled, created_at, updated_at
-      ) VALUES ('default-promotion', '本人账号充值', 'both', '充值介绍', ?, ?, 1, 1, ?, ?)
-    `).run(
-      "我是135元充到本人账号，有售后保障，有需要可以了解。",
-      "1【全文复制→开启🍠】 8月13日前进入，\"AI低价路子学习分享群\"一起来聊 MU5918 :/#d🍣🍆🥯🥒🧁🐤😗🍓😙🥯🐱🍍",
-      timestamp,
-      timestamp
-    );
   }
 
   close() {
@@ -441,14 +447,23 @@ export class Repository {
   }
 
   listCopyTemplates() {
-    return this.db.prepare("SELECT * FROM copy_templates ORDER BY is_default DESC, updated_at DESC").all().map((row) => ({
+    return this.db.prepare(`
+      SELECT ct.*,
+             MAX(CASE WHEN d.target_type = 'note' THEN 1 ELSE 0 END) AS is_default_note,
+             MAX(CASE WHEN d.target_type = 'comment' THEN 1 ELSE 0 END) AS is_default_comment
+      FROM copy_templates ct
+      LEFT JOIN copy_template_defaults d ON d.template_id = ct.id
+      GROUP BY ct.id
+      ORDER BY (is_default_note + is_default_comment) DESC, ct.updated_at DESC
+    `).all().map((row) => ({
       id: row.id,
       name: row.name,
       targetType: row.target_type,
       category: row.category,
       content: row.content,
       lockedSuffix: row.locked_suffix,
-      default: Boolean(row.is_default),
+      defaultNote: Boolean(row.is_default_note),
+      defaultComment: Boolean(row.is_default_comment),
       enabled: Boolean(row.enabled),
       useCount: Number(row.use_count || 0),
       createdAt: row.created_at,
@@ -461,18 +476,28 @@ export class Repository {
   }
 
   getDefaultCopyTemplate(targetType) {
-    return this.listCopyTemplates().find((template) => (
-      template.enabled && template.default && [targetType, "both"].includes(template.targetType)
-    )) || this.listCopyTemplates().find((template) => (
-      template.enabled && [targetType, "both"].includes(template.targetType)
-    )) || null;
+    const mapping = this.db.prepare("SELECT template_id FROM copy_template_defaults WHERE target_type = ?").get(targetType);
+    const template = mapping ? this.getCopyTemplate(mapping.template_id) : null;
+    return template?.enabled && [targetType, "both"].includes(template.targetType) ? template : null;
+  }
+
+  updateCopyTemplateDefaults(id, input) {
+    for (const [targetType, field] of [["note", "defaultNote"], ["comment", "defaultComment"]]) {
+      if (input[field]) {
+        this.db.prepare(`
+          INSERT INTO copy_template_defaults (target_type, template_id) VALUES (?, ?)
+          ON CONFLICT(target_type) DO UPDATE SET template_id = excluded.template_id
+        `).run(targetType, id);
+      } else {
+        this.db.prepare("DELETE FROM copy_template_defaults WHERE target_type = ? AND template_id = ?").run(targetType, id);
+      }
+    }
   }
 
   createCopyTemplate(input) {
     const id = randomUUID();
     const timestamp = now();
     const transaction = this.db.transaction(() => {
-      if (input.default) this.db.prepare("UPDATE copy_templates SET is_default = 0").run();
       this.db.prepare(`
         INSERT INTO copy_templates (
           id, name, target_type, category, content, locked_suffix, is_default, enabled, created_at, updated_at
@@ -484,11 +509,12 @@ export class Repository {
         input.category?.trim() || "通用",
         input.content.trim(),
         input.lockedSuffix?.trim() || "",
-        input.default ? 1 : 0,
+        0,
         input.enabled === false ? 0 : 1,
         timestamp,
         timestamp
       );
+      this.updateCopyTemplateDefaults(id, input);
     });
     transaction();
     this.addAudit("template_created", "template", id, `已创建文案「${input.name.trim()}」`);
@@ -500,7 +526,6 @@ export class Repository {
     if (!current) return null;
     const next = { ...current, ...changes };
     const transaction = this.db.transaction(() => {
-      if (next.default) this.db.prepare("UPDATE copy_templates SET is_default = 0 WHERE id <> ?").run(id);
       this.db.prepare(`
         UPDATE copy_templates
         SET name = ?, target_type = ?, category = ?, content = ?, locked_suffix = ?,
@@ -512,11 +537,12 @@ export class Repository {
         next.category?.trim() || "通用",
         next.content.trim(),
         next.lockedSuffix?.trim() || "",
-        next.default ? 1 : 0,
+        0,
         next.enabled ? 1 : 0,
         now(),
         id
       );
+      this.updateCopyTemplateDefaults(id, next);
     });
     transaction();
     this.addAudit("template_updated", "template", id, `已更新文案「${next.name.trim()}」`);
@@ -526,7 +552,7 @@ export class Repository {
   deleteCopyTemplate(id) {
     const template = this.getCopyTemplate(id);
     if (!template) return false;
-    if (template.default) throw new Error("默认文案不能删除，请先设置其他默认文案");
+    if (template.defaultNote || template.defaultComment) throw new Error("默认文案不能删除，请先设置其他默认文案");
     this.db.prepare("DELETE FROM copy_templates WHERE id = ?").run(id);
     this.addAudit("template_deleted", "template", id, `已删除文案「${template.name}」`);
     return true;
@@ -617,7 +643,7 @@ export class Repository {
       input.maxCommentsPerNote ?? 20,
       input.commentConcurrency ?? 1,
       input.generateReplyDrafts === false ? 0 : 1,
-      input.replyTemplate?.trim() || input.commentTemplate?.trim() || null,
+      input.replyTemplate?.trim() || null,
       input.noteTemplateId || null,
       input.replyTemplateId || null,
       input.incrementalOnly === false ? 0 : 1,
@@ -1340,6 +1366,32 @@ export class Repository {
     return this.getDraft(id);
   }
 
+  regenerateDraft(id, draftPackage) {
+    const draft = this.getDraft(id);
+    if (!draft) return null;
+    const content = draftPackage.content.trim();
+    this.db.prepare(`
+      UPDATE drafts
+      SET account_id = ?, template_id = ?, content = ?, variants_json = ?,
+          risk_level = ?, risk_reasons_json = ?, similarity_score = ?, status = 'ready',
+          error = NULL, failure_stage = NULL, updated_at = ?
+      WHERE id = ?
+    `).run(
+      draftPackage.accountId || draft.accountId,
+      draftPackage.templateId || null,
+      content,
+      JSON.stringify(draftPackage.variants || [content]),
+      draftPackage.riskLevel || "low",
+      JSON.stringify(draftPackage.riskReasons || []),
+      draftPackage.similarityScore || 0,
+      now(),
+      id
+    );
+    this.incrementTemplateUse(draftPackage.templateId);
+    this.addAudit("draft_regenerated", "draft", id, "已按当前任务配置重新生成待发布文案");
+    return this.getDraft(id);
+  }
+
   deleteDrafts(ids) {
     const uniqueIds = [...new Set(ids)].slice(0, 100);
     const result = { requested: uniqueIds.length, deleted: 0, blocked: [] };
@@ -1794,6 +1846,12 @@ export class Repository {
   deleteAiProvider(id) {
     const current = this.getAiProvider(id);
     if (!current) return null;
+    const providerCount = Number(this.db.prepare("SELECT COUNT(*) AS count FROM ai_providers").get().count);
+    if (providerCount <= 1) {
+      const error = new Error("至少保留一个 AI 配置，可关闭后继续保留");
+      error.statusCode = 409;
+      throw error;
+    }
     const transaction = this.db.transaction(() => {
       this.db.prepare("DELETE FROM ai_providers WHERE id = ?").run(id);
       if (current.active) {
@@ -1962,7 +2020,7 @@ export class Repository {
       maxCommentsPerNote: Number(row.max_comments_per_note || 20),
       commentConcurrency: Number(row.comment_concurrency || 1),
       generateReplyDrafts: Boolean(row.generate_reply_drafts),
-      replyTemplate: row.reply_template || row.comment_template || null,
+      replyTemplate: row.reply_template || null,
       noteTemplateId: row.note_template_id || null,
       replyTemplateId: row.reply_template_id || null,
       incrementalOnly: row.incremental_only !== 0,

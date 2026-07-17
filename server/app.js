@@ -81,13 +81,23 @@ const copyTemplateFields = z.object({
   category: z.string().trim().min(1).max(30).default("通用"),
   content: z.string().trim().min(1).max(500),
   lockedSuffix: z.string().trim().max(500).default(""),
-  default: z.boolean().default(false),
+  defaultNote: z.boolean().default(false),
+  defaultComment: z.boolean().default(false),
   enabled: z.boolean().default(true)
 });
 
 const copyTemplateSchema = copyTemplateFields.superRefine((value, context) => {
   if (`${value.content}${value.lockedSuffix}`.length > 500) {
     context.addIssue({ code: z.ZodIssueCode.custom, path: ["lockedSuffix"], message: "主体与固定后缀合计不能超过 500 字" });
+  }
+  if (!value.enabled && (value.defaultNote || value.defaultComment)) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ["enabled"], message: "默认文案必须保持启用" });
+  }
+  if (value.targetType === "comment" && value.defaultNote) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ["defaultNote"], message: "用户回复文案不能设为帖子评论默认" });
+  }
+  if (value.targetType === "note" && value.defaultComment) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ["defaultComment"], message: "帖子评论文案不能设为用户回复默认" });
   }
 });
 
@@ -124,21 +134,29 @@ const mediaUrlSchema = z.string().trim().url("图片地址无效").refine((value
   return url.protocol === "https:" && (url.hostname === "xhscdn.com" || url.hostname.endsWith(".xhscdn.com"));
 }, "仅支持小红书图片地址");
 
-const aiSettingsFields = z.object({
-  enabled: z.boolean(),
+const aiProviderFields = z.object({
+  name: z.string().trim().min(1).max(40),
+  provider: z.string().trim().min(1).max(40),
+  apiType: z.enum(["chat_completions", "responses", "anthropic_messages"]),
+  authMode: z.enum(["bearer", "x_api_key", "none"]),
   baseUrl: z.string().trim().url("请输入正确的接口地址").refine((value) => {
     const protocol = new URL(value).protocol;
     return protocol === "https:" || protocol === "http:";
   }, "接口地址仅支持 HTTP 或 HTTPS"),
   model: z.string().trim().max(100),
+  enabled: z.boolean(),
+  active: z.boolean().optional(),
   apiKey: z.string().trim().max(500).optional(),
   clearApiKey: z.boolean().default(false)
 });
 
-const aiSettingsSchema = aiSettingsFields.superRefine((value, context) => {
+const aiProviderSchema = aiProviderFields.superRefine((value, context) => {
   if (value.enabled && !value.model) {
     context.addIssue({ code: z.ZodIssueCode.custom, path: ["model"], message: "请填写模型名称" });
   }
+});
+const aiProviderUpdateSchema = aiProviderFields.partial().refine((value) => Object.keys(value).length > 0, {
+  message: "没有需要更新的内容"
 });
 
 const opportunityQuerySchema = z.object({
@@ -157,13 +175,13 @@ export async function buildApp({ repository, automation, aiService, scheduler = 
   await app.register(cors, { origin: true });
   const batchPublisher = publisher || new BatchPublisher({ repository, automation });
 
-  const createDraftPackage = ({ targetType, context, task }) => {
+  const createDraftPackage = ({ targetType, context, task, aiDraft = "" }) => {
     if (typeof automation.createDraftPackage === "function") {
-      return automation.createDraftPackage({ targetType, context, task });
+      return automation.createDraftPackage({ targetType, context, task, aiDraft });
     }
-    const content = targetType === "comment"
-      ? automation.createReplyDraft(context, task?.replyTemplate || task?.commentTemplate || "")
-      : automation.createDraft(context.title, task?.commentTemplate || "");
+    const content = aiDraft || (targetType === "comment"
+      ? automation.createReplyDraft(context, task?.replyTemplate || "")
+      : automation.createDraft(context.title, task?.commentTemplate || ""));
     const accountId = task?.accountId || repository.getActiveAccount()?.id || "default";
     return {
       content,
@@ -171,6 +189,67 @@ export async function buildApp({ repository, automation, aiService, scheduler = 
       accountId,
       ...evaluateDraftRisk(content, repository.recentPublishedContents(accountId))
     };
+  };
+
+  const analyzeDraftContexts = async ({ targetType, contexts, task }) => {
+    if (!contexts.length || !task || ["off", "rules"].includes(task.aiMode)) return new Map();
+    const analyze = targetType === "comment" ? aiService?.analyzeComments : aiService?.analyzeNotes;
+    if (typeof analyze !== "function") return new Map();
+    const draftTemplate = typeof automation.resolveDraftTemplate === "function"
+      ? automation.resolveDraftTemplate(targetType, task)
+      : { content: targetType === "comment" ? task.replyTemplate || "" : task.commentTemplate || "", lockedSuffix: "" };
+    try {
+      return await analyze.call(aiService, contexts, task, draftTemplate);
+    } catch (error) {
+      repository.addAudit(
+        "manual_draft_ai_failed",
+        "task",
+        task.id,
+        `手动生成时 AI 不可用，已使用文案模板：${error.message}`
+      );
+      return new Map();
+    }
+  };
+
+  const createDraftBatch = async (targetType, ids) => {
+    const result = { requested: ids.length, created: 0, existing: 0, missing: 0 };
+    const getContext = targetType === "comment"
+      ? (id) => repository.getComment(id)
+      : (id) => repository.getNote(id);
+    const items = [];
+    for (const id of ids) {
+      const context = getContext(id);
+      if (!context) {
+        result.missing += 1;
+        continue;
+      }
+      items.push({ context, task: repository.getTask(context.taskId) });
+    }
+
+    const groups = new Map();
+    for (const item of items.filter(({ context }) => !context.draftStatus)) {
+      if (!groups.has(item.task.id)) groups.set(item.task.id, { task: item.task, contexts: [] });
+      groups.get(item.task.id).contexts.push(item.context);
+    }
+    const analysesByTask = new Map();
+    for (const [taskId, group] of groups) {
+      analysesByTask.set(taskId, await analyzeDraftContexts({ targetType, ...group }));
+    }
+
+    for (const { context, task } of items) {
+      const externalId = targetType === "comment" ? context.commentId : context.noteId;
+      const aiDraft = analysesByTask.get(task.id)?.get(externalId)?.draft || "";
+      const draftPackage = createDraftPackage({ targetType, context, task, aiDraft });
+      repository.ensureDraft(
+        targetType === "comment" ? context.noteDbId : context.id,
+        draftPackage.content,
+        targetType === "comment" ? context.id : null,
+        draftPackage
+      );
+      if (context.draftStatus) result.existing += 1;
+      else result.created += 1;
+    }
+    return result;
   };
 
   app.setErrorHandler((error, _request, reply) => {
@@ -266,15 +345,33 @@ export async function buildApp({ repository, automation, aiService, scheduler = 
     return reply.code(204).send();
   });
 
-  app.get("/api/ai/settings", async () => aiService.getPublicSettings());
-  app.put("/api/ai/settings", async (request) => {
-    const input = aiSettingsSchema.parse(request.body);
-    return aiService.saveSettings(input);
+  app.get("/api/ai/providers", async () => (await aiService.getPublicSettings()).providers);
+  app.get("/api/ai/providers/:id/key", async (request, reply) => {
+    const secret = await aiService.getProviderKey(request.params.id);
+    if (!secret) return reply.code(404).send({ message: "AI 配置不存在" });
+    return secret;
   });
-  app.post("/api/ai/test", async (request) => {
-    const input = aiSettingsFields.partial().parse(request.body || {});
-    return aiService.testConnection(input);
+  app.post("/api/ai/providers", async (request, reply) => {
+    const provider = await aiService.createProvider(aiProviderSchema.parse(request.body));
+    return reply.code(201).send(provider);
   });
+  app.patch("/api/ai/providers/:id", async (request, reply) => {
+    const provider = await aiService.updateProvider(request.params.id, aiProviderUpdateSchema.parse(request.body));
+    if (!provider) return reply.code(404).send({ message: "AI 配置不存在" });
+    return provider;
+  });
+  app.delete("/api/ai/providers/:id", async (request, reply) => {
+    const provider = await aiService.deleteProvider(request.params.id);
+    if (!provider) return reply.code(404).send({ message: "AI 配置不存在" });
+    return reply.code(204).send();
+  });
+  app.post("/api/ai/providers/:id/activate", async (request, reply) => {
+    const provider = await aiService.activateProvider(request.params.id);
+    if (!provider) return reply.code(404).send({ message: "AI 配置不存在" });
+    return provider;
+  });
+  app.post("/api/ai/providers/:id/models", async (request) => aiService.loadModels({ id: request.params.id }));
+  app.post("/api/ai/providers/:id/test", async (request) => aiService.testConnection({ id: request.params.id }));
 
   app.get("/api/copy-templates", async () => repository.listCopyTemplates());
   app.post("/api/copy-templates", async (request, reply) => {
@@ -370,54 +467,30 @@ export async function buildApp({ repository, automation, aiService, scheduler = 
     const note = repository.getNote(request.params.id);
     if (!note) return reply.code(404).send({ message: "帖子不存在" });
     const task = repository.getTask(note.taskId);
-    const draftPackage = createDraftPackage({ targetType: "note", context: note, task });
+    const analyses = note.draftStatus ? new Map() : await analyzeDraftContexts({ targetType: "note", contexts: [note], task });
+    const draftPackage = createDraftPackage({ targetType: "note", context: note, task, aiDraft: analyses.get(note.noteId)?.draft || "" });
     const draft = repository.ensureDraft(note.id, draftPackage.content, null, draftPackage);
     return reply.code(note.draftStatus ? 200 : 201).send(draft);
   });
 
   app.post("/api/notes/drafts/batch", async (request) => {
     const { ids } = batchIdsSchema.parse(request.body);
-    const result = { requested: ids.length, created: 0, existing: 0, missing: 0 };
-    for (const id of ids) {
-      const note = repository.getNote(id);
-      if (!note) {
-        result.missing += 1;
-        continue;
-      }
-      const task = repository.getTask(note.taskId);
-      const draftPackage = createDraftPackage({ targetType: "note", context: note, task });
-      repository.ensureDraft(note.id, draftPackage.content, null, draftPackage);
-      if (note.draftStatus) result.existing += 1;
-      else result.created += 1;
-    }
-    return result;
+    return createDraftBatch("note", ids);
   });
 
   app.post("/api/comments/:id/draft", async (request, reply) => {
     const comment = repository.getComment(request.params.id);
     if (!comment) return reply.code(404).send({ message: "评论线索不存在" });
     const task = repository.getTask(comment.taskId);
-    const draftPackage = createDraftPackage({ targetType: "comment", context: comment, task });
+    const analyses = comment.draftStatus ? new Map() : await analyzeDraftContexts({ targetType: "comment", contexts: [comment], task });
+    const draftPackage = createDraftPackage({ targetType: "comment", context: comment, task, aiDraft: analyses.get(comment.commentId)?.draft || "" });
     const draft = repository.ensureDraft(comment.noteDbId, draftPackage.content, comment.id, draftPackage);
     return reply.code(comment.draftStatus ? 200 : 201).send(draft);
   });
 
   app.post("/api/comments/drafts/batch", async (request) => {
     const { ids } = batchIdsSchema.parse(request.body);
-    const result = { requested: ids.length, created: 0, existing: 0, missing: 0 };
-    for (const id of ids) {
-      const comment = repository.getComment(id);
-      if (!comment) {
-        result.missing += 1;
-        continue;
-      }
-      const task = repository.getTask(comment.taskId);
-      const draftPackage = createDraftPackage({ targetType: "comment", context: comment, task });
-      repository.ensureDraft(comment.noteDbId, draftPackage.content, comment.id, draftPackage);
-      if (comment.draftStatus) result.existing += 1;
-      else result.created += 1;
-    }
-    return result;
+    return createDraftBatch("comment", ids);
   });
 
   app.post("/api/notes/:id/dismiss", async (request, reply) => {
@@ -458,6 +531,28 @@ export async function buildApp({ repository, automation, aiService, scheduler = 
       changes.failureStage = null;
     }
     return repository.updateDraft(request.params.id, changes);
+  });
+
+  app.post("/api/drafts/:id/regenerate", async (request, reply) => {
+    const draft = repository.getDraft(request.params.id);
+    if (!draft) return reply.code(404).send({ message: "待发布文案不存在" });
+    if (!["ready", "failed", "skipped"].includes(draft.status)) {
+      return reply.code(409).send({ message: "发布中或已发布文案不能重新生成" });
+    }
+    const context = draft.targetType === "comment"
+      ? repository.getComment(draft.commentDbId)
+      : repository.getNote(draft.noteDbId);
+    if (!context) return reply.code(404).send({ message: "原始线索不存在，不能重新生成" });
+    const task = repository.getTask(context.taskId);
+    const analyses = await analyzeDraftContexts({ targetType: draft.targetType, contexts: [context], task });
+    const externalId = draft.targetType === "comment" ? context.commentId : context.noteId;
+    const draftPackage = createDraftPackage({
+      targetType: draft.targetType,
+      context,
+      task,
+      aiDraft: analyses.get(externalId)?.draft || ""
+    });
+    return repository.regenerateDraft(draft.id, draftPackage);
   });
 
   app.delete("/api/drafts/:id", async (request, reply) => {

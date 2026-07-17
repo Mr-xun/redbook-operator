@@ -1,4 +1,12 @@
-export const DEFAULT_COMMENT_TEMPLATE = "135元充到本人账号，有售后保障，有需要可以了解。1【全文复制→开启🍠】 8月13日前进入，\"AI低价路子学习分享群\"一起来聊 MU5918 :/#d🍣🍆🥯🥒🧁🐤😗🍓😙🥯🐱🍍";
+function templateSelection(templateId, customTemplate) {
+  if (templateId) return `template:${templateId}`;
+  if (customTemplate) return "custom";
+  return "default";
+}
+
+function selectedTemplateId(selection) {
+  return selection.startsWith("template:") ? selection.slice("template:".length) : null;
+}
 
 export function createTaskForm(task = null, defaults = {}) {
   return {
@@ -20,12 +28,12 @@ export function createTaskForm(task = null, defaults = {}) {
     incrementalOnly: task?.incrementalOnly !== false,
     accountId: task?.accountId || defaults.accountId || "default",
     generateReplyDrafts: task?.generateReplyDrafts !== false,
-    replyTemplateId: task?.replyTemplateId || defaults.replyTemplateId || "default-promotion",
-    replyTemplate: task?.replyTemplate || task?.commentTemplate || DEFAULT_COMMENT_TEMPLATE,
+    replyTemplateSelection: templateSelection(task?.replyTemplateId, task?.replyTemplate),
+    replyTemplate: task?.replyTemplate || "",
     generateDrafts: task?.generateDrafts !== false,
     highIntentOnly: task?.draftFilter !== "all",
-    noteTemplateId: task?.noteTemplateId || defaults.noteTemplateId || "default-promotion",
-    commentTemplate: task?.commentTemplate || DEFAULT_COMMENT_TEMPLATE
+    noteTemplateSelection: templateSelection(task?.noteTemplateId, task?.commentTemplate),
+    commentTemplate: task?.commentTemplate || ""
   };
 }
 
@@ -43,8 +51,8 @@ export function validateTaskForm(form) {
   if (form.source === "keyword" && !keywords.length) return "请至少输入一个关键词";
   if (form.source === "keyword" && keywords.length > 10) return "关键词最多填写 10 条";
   if (form.source === "links" && !urls.length) return "请至少输入一篇指定帖子链接";
-  if (form.generateDrafts && !form.noteTemplateId && !form.commentTemplate.trim()) return "请选择文案或输入评论草稿";
-  if (form.captureComments && form.generateReplyDrafts && !form.replyTemplateId && !form.replyTemplate.trim()) return "请选择文案或输入用户回复草稿";
+  if (form.generateDrafts && form.noteTemplateSelection === "custom" && !form.commentTemplate.trim()) return "请输入自定义评论草稿";
+  if (form.captureComments && form.generateReplyDrafts && form.replyTemplateSelection === "custom" && !form.replyTemplate.trim()) return "请输入自定义用户回复草稿";
   return "";
 }
 
@@ -68,11 +76,11 @@ export function taskFormPayload(form) {
     incrementalOnly: form.incrementalOnly,
     accountId: form.accountId,
     generateReplyDrafts: form.captureComments && form.generateReplyDrafts,
-    replyTemplateId: form.captureComments && form.generateReplyDrafts ? form.replyTemplateId || null : null,
-    replyTemplate: form.captureComments && form.generateReplyDrafts && !form.replyTemplateId ? form.replyTemplate.trim() : null,
+    replyTemplateId: form.captureComments && form.generateReplyDrafts ? selectedTemplateId(form.replyTemplateSelection) : null,
+    replyTemplate: form.captureComments && form.generateReplyDrafts && form.replyTemplateSelection === "custom" ? form.replyTemplate.trim() : null,
     generateDrafts: form.generateDrafts,
     draftFilter: form.highIntentOnly ? "high_intent" : "all",
-    noteTemplateId: form.generateDrafts ? form.noteTemplateId || null : null,
-    commentTemplate: form.generateDrafts && !form.noteTemplateId ? form.commentTemplate.trim() : null
+    noteTemplateId: form.generateDrafts ? selectedTemplateId(form.noteTemplateSelection) : null,
+    commentTemplate: form.generateDrafts && form.noteTemplateSelection === "custom" ? form.commentTemplate.trim() : null
   };
 }
