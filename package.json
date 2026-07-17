@@ -1,0 +1,32 @@
+{
+  "name": "redbook-operator",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "concurrently -k -n api,web -c magenta,blue \"npm:dev:api\" \"npm:dev:web\"",
+    "dev:api": "node --watch server/index.js",
+    "dev:web": "vite --host 127.0.0.1",
+    "build": "vite build",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "start": "node server/index.js"
+  },
+  "dependencies": {
+    "@fastify/cors": "^10.0.1",
+    "better-sqlite3": "^11.10.0",
+    "dotenv": "^16.5.0",
+    "fastify": "^5.3.3",
+    "lucide-vue-next": "^0.468.0",
+    "playwright": "^1.52.0",
+    "vue": "^3.5.14",
+    "vue-router": "^4.6.4",
+    "zod": "^3.25.28"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^5.2.4",
+    "concurrently": "^9.1.2",
+    "vite": "^6.3.5",
+    "vitest": "^3.1.4"
+  }
+}
