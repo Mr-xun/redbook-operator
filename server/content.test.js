@@ -33,22 +33,33 @@ describe("回复价值", () => {
 });
 
 describe("文案版本与风险", () => {
-  it("固定后缀保持原样并生成三个不同版本", () => {
-    const suffix = "1【全文复制→开启🍠】 MU5918 :/#d🍍";
+  it("无 AI 时只生成原版本", () => {
+    const suffix = "1【全文复制→开启🍠】 TEST123 :/#d🍍";
     const variants = createDraftVariants({
       targetType: "comment",
       context: { authorName: "小林", content: "哪里可以充" },
-      template: "我是135元充到本人账号，有售后保障。",
+      template: "我是99元充到本人账号，有售后保障。",
       lockedSuffix: suffix
     });
-    expect(variants).toHaveLength(3);
-    expect(variants.every((item) => item.endsWith(suffix))).toBe(true);
+    expect(variants).toEqual([`我是99元充到本人账号，有售后保障。${suffix}`]);
     expect(renderTemplate("回复 {author}：{comment}", { authorName: "小林", content: "请问价格" }))
       .toBe("回复 小林：请问价格");
   });
 
+  it("有 AI 时按原版本、AI 优化版排序并保留固定后缀", () => {
+    const suffix = "固定后缀";
+    const variants = createDraftVariants({
+      targetType: "note",
+      context: { title: "示例帖子" },
+      template: "原始文案",
+      lockedSuffix: suffix,
+      aiDraft: "优化后的自然表达"
+    });
+    expect(variants).toEqual(["原始文案固定后缀", "优化后的自然表达固定后缀"]);
+  });
+
   it("识别群口令、身份表达和近期重复", () => {
-    const content = "我是135元充到本人账号，有售后保障。1【全文复制→开启🍠】 MU5918 :/#d🍍";
+    const content = "我是99元充到本人账号，有售后保障。1【全文复制→开启🍠】 TEST123 :/#d🍍";
     const result = evaluateDraftRisk(content, [content]);
     expect(result.riskLevel).toBe("high");
     expect(result.riskReasons).toEqual(expect.arrayContaining([

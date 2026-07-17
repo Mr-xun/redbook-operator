@@ -376,7 +376,7 @@ describe("帖子 API", () => {
       source: "keyword",
       query: "充值",
       maxNotes: 10,
-      commentTemplate: "135元充到本人账号，有需要可以了解。"
+      commentTemplate: "99元充到本人账号，有需要可以了解。"
     });
     const note = repository.upsertNote(task.id, {
       noteId: "fedcba9876543210fedcba98",
@@ -395,7 +395,7 @@ describe("帖子 API", () => {
     expect(response.json()).toMatchObject({
       noteDbId: note.id,
       status: "ready",
-      content: "135元充到本人账号，有需要可以了解。"
+      content: "99元充到本人账号，有需要可以了解。"
     });
   });
 
@@ -405,7 +405,7 @@ describe("帖子 API", () => {
       source: "keyword",
       query: "充值",
       maxNotes: 10,
-      replyTemplate: "我是135元充到本人账号，有售后保障。"
+      replyTemplate: "我是99元充到本人账号，有售后保障。"
     });
     const note = repository.upsertNote(task.id, {
       noteId: "aaaaaaaaaaaaaaaaaaaaaaaa",
@@ -432,7 +432,7 @@ describe("帖子 API", () => {
       targetType: "comment",
       targetCommentId: "comment-1",
       authorName: "咨询用户",
-      content: "我是135元充到本人账号，有售后保障。"
+      content: "我是99元充到本人账号，有售后保障。"
     });
   });
 
@@ -508,8 +508,9 @@ describe("帖子 API", () => {
     };
     automation.createDraftPackage = ({ targetType, task: draftTask, aiDraft }) => {
       const template = automation.resolveDraftTemplate(targetType, draftTask);
-      const content = `${aiDraft || template.content}${template.lockedSuffix}`;
-      return { content, variants: [content], templateId: template.templateId, accountId: draftTask.accountId, riskLevel: "low", riskReasons: [], similarityScore: 0 };
+      const content = `${template.content}${template.lockedSuffix}`;
+      const variants = [content, aiDraft ? `${aiDraft}${template.lockedSuffix}` : ""].filter(Boolean);
+      return { content, variants, templateId: template.templateId, accountId: draftTask.accountId, riskLevel: "low", riskReasons: [], similarityScore: 0 };
     };
     aiService.analyzeNotes = async (notes, _task, template) => {
       receivedTemplates.push(template.content);
@@ -517,7 +518,11 @@ describe("帖子 API", () => {
     };
 
     const created = await app.inject({ method: "POST", url: `/api/notes/${note.id}/draft` });
-    expect(created.json()).toMatchObject({ templateId: firstTemplate.id, content: "AI：第一版主体固定后缀" });
+    expect(created.json()).toMatchObject({
+      templateId: firstTemplate.id,
+      content: "第一版主体固定后缀",
+      variants: ["第一版主体固定后缀", "AI：第一版主体固定后缀"]
+    });
     expect(task).toMatchObject({ noteTemplateId: null, commentTemplate: null });
 
     const secondTemplate = repository.createCopyTemplate({
@@ -531,7 +536,12 @@ describe("帖子 API", () => {
       enabled: true
     });
     const regenerated = await app.inject({ method: "POST", url: `/api/drafts/${created.json().id}/regenerate` });
-    expect(regenerated.json()).toMatchObject({ templateId: secondTemplate.id, content: "AI：第二版主体新后缀", status: "ready" });
+    expect(regenerated.json()).toMatchObject({
+      templateId: secondTemplate.id,
+      content: "第二版主体新后缀",
+      variants: ["第二版主体新后缀", "AI：第二版主体新后缀"],
+      status: "ready"
+    });
     expect(receivedTemplates).toEqual(["第一版主体", "第二版主体"]);
   });
 });
@@ -637,16 +647,19 @@ describe("发布队列 API", () => {
       coverUrl: null,
       metricsText: null
     });
-    const draft = repository.ensureDraft(note.id, "原评论");
+    const draft = repository.ensureDraft(note.id, "原评论", null, {
+      variants: ["原评论", "AI 优化评论"]
+    });
 
     const response = await app.inject({
       method: "PATCH",
       url: `/api/drafts/${draft.id}`,
-      payload: { content: "加我微信了解充值" }
+      payload: { content: "加我微信了解充值", variantIndex: 1 }
     });
 
     expect(response.statusCode).toBe(200);
     expect(response.json()).toMatchObject({ content: "加我微信了解充值", status: "ready", riskLevel: "high" });
+    expect(response.json().variants).toEqual(["原评论", "加我微信了解充值"]);
     expect(response.json().riskReasons).toContain("包含站外联系引导");
   });
 
@@ -683,7 +696,7 @@ describe("发布队列 API", () => {
       });
       return repository.ensureDraft(
         note.id,
-        "我是135元充到本人账号，有售后保障，有需要可以了解。",
+        "我是99元充到本人账号，有售后保障，有需要可以了解。",
         null,
         { riskLevel: "medium", riskReasons: ["身份表达容易被理解为买家体验"] }
       );
@@ -813,7 +826,7 @@ describe("运营配置 API", () => {
         name: "售后说明",
         targetType: "both",
         category: "售后",
-        content: "135元充到本人账号，有售后保障。",
+        content: "99元充到本人账号，有售后保障。",
         lockedSuffix: "固定口令",
         defaultNote: true,
         defaultComment: true,

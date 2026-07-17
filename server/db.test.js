@@ -122,7 +122,7 @@ describe("任务运行记录", () => {
       leadCategory: "need",
       analysisSource: "rules"
     });
-    const draft = repository.ensureDraft(note.id, "我是135元充到本人账号，有售后保障。", comment.id);
+    const draft = repository.ensureDraft(note.id, "我是99元充到本人账号，有售后保障。", comment.id);
 
     expect(repository.listComments()).toEqual([
       expect.objectContaining({
@@ -277,7 +277,7 @@ describe("任务运行记录", () => {
       name: "价格回复",
       targetType: "both",
       category: "价格咨询",
-      content: "135元充到本人账号，有售后保障。",
+      content: "99元充到本人账号，有售后保障。",
       lockedSuffix: "固定口令",
       defaultNote: true,
       defaultComment: true,

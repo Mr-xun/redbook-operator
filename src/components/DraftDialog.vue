@@ -9,11 +9,19 @@ const props = defineProps({
 const emit = defineEmits(["close", "save"]);
 const content = ref("");
 const error = ref("");
+const selectedVariantIndex = ref(0);
 
 watch(() => props.draft, (draft) => {
   content.value = draft?.content || "";
+  const activeIndex = draft?.variants?.findIndex((variant) => variant === draft.content) ?? -1;
+  selectedVariantIndex.value = activeIndex >= 0 && activeIndex < 2 ? activeIndex : 0;
   error.value = "";
 }, { immediate: true });
+
+function selectVariant(variant, index) {
+  selectedVariantIndex.value = index;
+  content.value = variant;
+}
 
 function save() {
   const value = content.value.trim();
@@ -25,7 +33,7 @@ function save() {
     error.value = "评论内容不能超过 500 字";
     return;
   }
-  emit("save", value);
+  emit("save", { content: value, variantIndex: selectedVariantIndex.value });
 }
 </script>
 
@@ -43,7 +51,13 @@ function save() {
       </header>
       <div class="modal__body form-stack">
         <div v-if="draft.variants?.length > 1" class="draft-variants">
-          <button v-for="(variant, index) in draft.variants" :key="variant" type="button" :class="{ active: content === variant }" @click="content = variant">版本 {{ index + 1 }}</button>
+          <button
+            v-for="(variant, index) in draft.variants.slice(0, 2)"
+            :key="`${index}-${variant}`"
+            type="button"
+            :class="{ active: selectedVariantIndex === index }"
+            @click="selectVariant(variant, index)"
+          >{{ index === 0 ? "原版本" : "AI 优化版" }}</button>
         </div>
         <label class="field">
           <span>评论内容</span>

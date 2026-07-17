@@ -1,4 +1,31 @@
+let docsDemoPayloadsPromise;
+
+function docsDemoEnabled() {
+  return typeof window !== "undefined"
+    && new URLSearchParams(window.location.search).get("docsDemo") === "1";
+}
+
+async function docsDemoRequest(path, options = {}) {
+  if (options.method && options.method !== "GET") {
+    throw new Error("演示模式不执行写入操作");
+  }
+  docsDemoPayloadsPromise ||= fetch("/docs-demo-payloads.json", { cache: "no-store" }).then(async (response) => {
+    if (!response.ok) throw new Error("演示数据加载失败");
+    return response.json();
+  });
+  const payloads = await docsDemoPayloadsPromise;
+  const pathname = new URL(path, window.location.origin).pathname;
+  const mapping = {
+    "/api/dashboard": payloads.dashboard,
+    "/api/notes": payloads.notes,
+    "/api/comments": payloads.comments
+  };
+  if (!mapping[pathname]) throw new Error("演示模式未配置该操作");
+  return JSON.parse(JSON.stringify(mapping[pathname]));
+}
+
 async function request(path, options = {}) {
+  if (docsDemoEnabled()) return docsDemoRequest(path, options);
   const response = await fetch(path, {
     headers: options.body ? { "Content-Type": "application/json" } : undefined,
     ...options,

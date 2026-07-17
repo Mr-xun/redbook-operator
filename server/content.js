@@ -100,37 +100,11 @@ export function renderTemplate(template, context = {}, lockedSuffix = "") {
 }
 
 export function createDraftVariants({ targetType, context = {}, template = "", lockedSuffix = "", aiDraft = "" }) {
-  const rendered = renderTemplate(template, context, lockedSuffix);
-  const title = compact(context.title, 28);
-  const excerpt = compact(context.content, 36);
-  const author = compact(context.authorName, 18);
-  const candidates = [aiDraft ? renderTemplate(aiDraft, context, lockedSuffix) : "", rendered];
+  const original = renderTemplate(template, context, lockedSuffix);
+  const aiOptimized = aiDraft ? renderTemplate(aiDraft, context, lockedSuffix) : "";
 
-  if (targetType === "comment") {
-    candidates.push(renderTemplate(
-      `${author ? `${author}，` : ""}${excerpt ? `关于你提到的“${excerpt}”，` : ""}${template}`,
-      context,
-      lockedSuffix
-    ));
-    candidates.push(renderTemplate(
-      `${excerpt ? `看到你在问“${excerpt}”。` : "看到你的问题。"}${template}`,
-      context,
-      lockedSuffix
-    ));
-  } else {
-    candidates.push(renderTemplate(
-      `${title ? `看到你分享的“${title}”。` : "看了这篇分享。"}${template}`,
-      context,
-      lockedSuffix
-    ));
-    candidates.push(renderTemplate(
-      `${title ? `关于“${title}”，` : "关于这个话题，"}${template}`,
-      context,
-      lockedSuffix
-    ));
-  }
-
-  return [...new Set(candidates.filter(Boolean))].slice(0, 3);
+  // 版本具有稳定业务语义：原文始终在前，只有 AI 确实返回不同内容时才增加优化版。
+  return [...new Set([original, aiOptimized].filter(Boolean))].slice(0, 2);
 }
 
 function ngrams(value) {

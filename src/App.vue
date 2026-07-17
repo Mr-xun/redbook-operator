@@ -70,6 +70,7 @@ const pageTitles = {
 
 const route = useRoute();
 const router = useRouter();
+const docsDemoMode = computed(() => route.query.docsDemo === "1");
 
 const routePaths = {
   overview: "/overview",
@@ -705,11 +706,11 @@ function aiModeLabel(mode) {
   })[mode] || "继承全局";
 }
 
-async function saveDraft(content) {
+async function saveDraft(payload) {
   if (!selectedDraft.value) return;
   const draft = selectedDraft.value;
   await perform(`draft-${draft.id}`, async () => {
-    await api.updateDraft(draft.id, { content });
+    await api.updateDraft(draft.id, payload);
     selectedDraft.value = null;
   }, "待发布文案已保存");
 }
@@ -1011,6 +1012,7 @@ function intentLabel(category) {
 }
 
 function coverSource(url) {
+  if (docsDemoMode.value) return url || "";
   return url ? `/api/media?url=${encodeURIComponent(url)}` : "";
 }
 
@@ -1097,6 +1099,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="app-shell">
+    <div v-if="docsDemoMode" class="docs-demo-badge">演示数据</div>
     <aside class="sidebar">
       <div class="brand">
         <span class="brand__mark"><BookOpenCheck :size="23" :stroke-width="2" /></span>

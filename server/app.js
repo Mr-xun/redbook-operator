@@ -54,6 +54,7 @@ const taskSchema = taskFields.superRefine(validateTaskSource);
 
 const draftSchema = z.object({
   content: z.string().trim().min(1).max(500).optional(),
+  variantIndex: z.number().int().min(0).max(1).optional(),
   status: z.enum(["ready", "skipped"]).optional()
 }).refine((value) => value.content !== undefined || value.status !== undefined, {
   message: "没有需要更新的内容"
@@ -526,10 +527,15 @@ export async function buildApp({ repository, automation, aiService, scheduler = 
         changes.content,
         repository.recentPublishedContents(current.accountId).filter((content) => content !== current.content)
       ));
-      changes.variants = [changes.content, ...current.variants.filter((item) => item !== changes.content)].slice(0, 3);
+      const variants = current.variants.length ? current.variants.slice(0, 2) : [current.content];
+      const selectedIndex = changes.variantIndex ?? current.variants.findIndex((item) => item === current.content);
+      const safeIndex = selectedIndex >= 0 && selectedIndex < variants.length ? selectedIndex : 0;
+      variants[safeIndex] = changes.content;
+      changes.variants = [...new Set(variants.filter(Boolean))].slice(0, 2);
       changes.error = null;
       changes.failureStage = null;
     }
+    delete changes.variantIndex;
     return repository.updateDraft(request.params.id, changes);
   });
 

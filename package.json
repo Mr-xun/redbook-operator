@@ -1,16 +1,52 @@
 {
   "name": "redbook-operator",
   "version": "0.1.0",
+  "description": "Local-first Xiaohongshu, RedNote and XHS content collection, AI lead analysis, copy management and guarded publishing dashboard.",
   "private": true,
   "type": "module",
+  "author": "Mr-xun",
+  "homepage": "https://github.com/Mr-xun/redbook-operator#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Mr-xun/redbook-operator.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Mr-xun/redbook-operator/issues"
+  },
+  "keywords": [
+    "xiaohongshu",
+    "rednote",
+    "xhs",
+    "browser-automation",
+    "content-operations",
+    "social-media-automation",
+    "ai-analysis",
+    "self-hosted",
+    "playwright",
+    "vue3",
+    "fastify",
+    "sqlite",
+    "nodejs",
+    "javascript"
+  ],
+  "engines": {
+    "node": ">=20",
+    "npm": ">=10"
+  },
   "scripts": {
     "dev": "concurrently -k -n api,web -c magenta,blue \"npm:dev:api\" \"npm:dev:web\"",
     "dev:api": "node --watch server/index.js",
     "dev:web": "vite --host 127.0.0.1",
+    "install:browser": "playwright install chromium",
     "build": "vite build",
+    "docs:screenshots": "node scripts/generate-doc-screenshots.js --export-payloads public/docs-demo-payloads.json && npm run build && node scripts/generate-doc-screenshots.js",
     "test": "vitest run",
     "test:watch": "vitest",
-    "start": "node server/index.js"
+    "check": "npm test && npm run build",
+    "prestart": "npm run build",
+    "start": "concurrently -k -n api,web -c magenta,blue \"npm:start:api\" \"npm:start:web\"",
+    "start:api": "node server/index.js",
+    "start:web": "vite preview --host 127.0.0.1 --port 4173"
   },
   "dependencies": {
     "@fastify/cors": "^10.0.1",
